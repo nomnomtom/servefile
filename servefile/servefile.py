@@ -778,9 +778,12 @@ class FilePutter(BaseHTTPServer.BaseHTTPRequestHandler):
         if destFileName == "":
             raise HTTPException(400, "Filename was empty or invalid")
 
-        print(files["file"])
-        with open(destFileName, "wb") as f:
-            f.write(files["file"].file.getbuffer())
+        rcv_file = files["file"]
+        if rcv_file.is_buffered():
+            with open(destFileName, "wb") as f:
+                f.write(rcv_file.file.getbuffer())
+        else:
+            os.link(rcv_file.file, destFileName)
         return destFileName
 
     def get_filestorage(self, env):
