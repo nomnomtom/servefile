@@ -45,14 +45,16 @@ except ImportError:
 try:
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=DeprecationWarning)
-         # scheduled for removal in python3.13, used for FieldStorage
+        # scheduled for removal in python3.13, used for FieldStorage
         import cgi
 except (ImportError, ModuleNotFoundError):
     import multipart
 
+
 class HTTPException(Exception):
     code: int
     message: str
+
 
 def getDateStrNow():
     """ Get the current time formatted for HTTP header """
@@ -619,7 +621,6 @@ class FilePutter(BaseHTTPServer.BaseHTTPRequestHandler):
         # create FieldStorage object for multipart parsing
         env = dict(os.environ)
         env['REQUEST_METHOD'] = "POST"
-        targetDir = self.targetDir
 
         try:
             destFileName = self.get_filestorage(env=env)
@@ -718,6 +719,7 @@ class FilePutter(BaseHTTPServer.BaseHTTPRequestHandler):
 
     def _legacy_get_filestorage(self, env):
         length = self.getContentLength()
+
         class CustomFieldStorage(cgi.FieldStorage):
 
             def make_file(self, *args, **kwargs):
@@ -728,10 +730,10 @@ class FilePutter(BaseHTTPServer.BaseHTTPRequestHandler):
                 self._binary_file attribute.
                 """
                 if sys.version_info.major == 2 or self._binary_file:
-                    return tempfile.NamedTemporaryFile("wb+", dir=targetDir)
+                    return tempfile.NamedTemporaryFile("wb+", dir=self.targetDir)
                 else:
                     return tempfile.NamedTemporaryFile(
-                        "w+", encoding=self.encoding, newline='\n', dir=targetDir)
+                        "w+", encoding=self.encoding, newline='\n', dir=self.targetDir)
 
         fstorage = CustomFieldStorage(fp=self.rfile, headers=self.headers, environ=env)
         if "file" not in fstorage:
