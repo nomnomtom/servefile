@@ -42,12 +42,17 @@ try:
     HAVE_SSL = True
 except ImportError:
     pass
+try:
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=DeprecationWarning)
+         # scheduled for removal in python3.13, used for FieldStorage
+        import cgi
+except (ImportError, ModuleNotFoundError):
+    import multipart
 
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", category=DeprecationWarning)
-    # scheduled for removal in python3.13, used for FieldStorage
-    import cgi
-
+class HTTPException(Exception):
+    code: int
+    message: str
 
 def getDateStrNow():
     """ Get the current time formatted for HTTP header """
@@ -612,50 +617,17 @@ class FilePutter(BaseHTTPServer.BaseHTTPRequestHandler):
             return self.do_PUT(fromPost=True)
 
         # create FieldStorage object for multipart parsing
-        env = os.environ
+        env = dict(os.environ)
         env['REQUEST_METHOD'] = "POST"
         targetDir = self.targetDir
 
-        class CustomFieldStorage(cgi.FieldStorage):
-
-            def make_file(self, *args, **kwargs):
-                """Overwritten to use a named file and the upload directory
-
-                Python 2.7 has an unused "binary" argument while Python 3 does
-                not have any arguments. Python 2.7 does not have a
-                self._binary_file attribute.
-                """
-                if sys.version_info.major == 2 or self._binary_file:
-                    return tempfile.NamedTemporaryFile("wb+", dir=targetDir)
-                else:
-                    return tempfile.NamedTemporaryFile(
-                        "w+", encoding=self.encoding, newline='\n', dir=targetDir)
-
-        fstorage = CustomFieldStorage(fp=self.rfile, headers=self.headers, environ=env)
-        if "file" not in fstorage:
-            self.sendResponse(400, "No file found in request.")
+        try:
+            destFileName = self.get_filestorage(env=env)
+        except HTTPException as httpe:
+            print(httpe.message)
+            self.sendResponse(httpe.code, httpe.message)
             return
 
-        destFileName = self.getTargetName(fstorage["file"].filename)
-        if destFileName == "":
-            self.sendResponse(400, "Filename was empty or invalid")
-            return
-
-        # put the file at the right place, send 200 afterwards
-        if getattr(fstorage["file"].file, "name", None):
-            # the sent file was large, so we can just hard link the temporary
-            # file and are done
-            os.link(fstorage["file"].file.name, destFileName)
-        else:
-            # write file to disk. it was small enough so no temporary file was
-            # created
-            target = open(destFileName, "wb")
-            bytesLeft = length
-            while bytesLeft > 0:
-                bytesToRead = min(self.blockSize, bytesLeft)
-                target.write(fstorage["file"].file.read(bytesToRead))
-                bytesLeft -= bytesToRead
-            target.close()
         self.sendResponse(200, "OK! Thanks for uploading")
         print("Received file '%s' from %s." % (destFileName, self.client_address[0]))
 
@@ -743,6 +715,77 @@ class FilePutter(BaseHTTPServer.BaseHTTPRequestHandler):
                 extraDestFileName = destFileName + "(%s)" % i
             return extraDestFileName
         # never reached
+
+    def _legacy_get_filestorage(self, env):
+        length = self.getContentLength()
+        class CustomFieldStorage(cgi.FieldStorage):
+
+            def make_file(self, *args, **kwargs):
+                """Overwritten to use a named file and the upload directory
+
+                Python 2.7 has an unused "binary" argument while Python 3 does
+                not have any arguments. Python 2.7 does not have a
+                self._binary_file attribute.
+                """
+                if sys.version_info.major == 2 or self._binary_file:
+                    return tempfile.NamedTemporaryFile("wb+", dir=targetDir)
+                else:
+                    return tempfile.NamedTemporaryFile(
+                        "w+", encoding=self.encoding, newline='\n', dir=targetDir)
+
+        fstorage = CustomFieldStorage(fp=self.rfile, headers=self.headers, environ=env)
+        if "file" not in fstorage:
+            raise HTTPException(400, "No file found in request.")
+
+        destFileName = self.getTargetName(fstorage["file"].filename)
+        if destFileName == "":
+            raise HTTPException(400, "Filename was empty or invalid")
+
+        # put the file at the right place, send 200 afterwards
+        if getattr(fstorage["file"].file, "name", None):
+            # the sent file was large, so we can just hard link the temporary
+            # file and are done
+            os.link(fstorage["file"].file.name, destFileName)
+        else:
+            # write file to disk. it was small enough so no temporary file was
+            # created
+            target = open(destFileName, "wb")
+            bytesLeft = length
+            while bytesLeft > 0:
+                bytesToRead = min(self.blockSize, bytesLeft)
+                target.write(fstorage["file"].file.read(bytesToRead))
+                bytesLeft -= bytesToRead
+            target.close()
+        return destFileName
+
+    def _get_filestorage(self, env):
+        """
+        Python > 3.11 does not support the cgi module which FileStorage uses.
+        """
+        length = self.getContentLength()
+        ctype = self.headers.get('Content-Type')
+        env['wsgi.input'] = self.rfile
+        env["CONTENT_LENGTH"] = length
+        env["CONTENT_TYPE"] = ctype
+
+        forms, files = multipart.parse_form_data(env)
+
+        if "file" not in files:
+            raise HTTPException(400, "No file found in request.")
+        destFileName = self.getTargetName(files["file"].filename)
+        if destFileName == "":
+            raise HTTPException(400, "Filename was empty or invalid")
+
+        print(files["file"])
+        with open(destFileName, "wb") as f:
+            f.write(files["file"].file.getbuffer())
+        return destFileName
+
+    def get_filestorage(self, env):
+        try:
+            return self._legacy_get_filestorage(env)
+        except NameError:
+            return self._get_filestorage(env)
 
 
 class ThreadedHTTPServer(SocketServer.ThreadingMixIn, BaseHTTPServer.HTTPServer):
